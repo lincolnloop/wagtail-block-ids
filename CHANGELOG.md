@@ -5,6 +5,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+
+- Python code iterating a `ListValue` while marking, typically a block's `get_context`,
+  gets the real child values again, as it does outside a scope. Marking used to patch
+  `ListValue.__iter__`, so `list(value["items"])` yielded proxies: `setattr` raised
+  `AttributeError` and `item is None` was never true. Only a template `{% for %}` over
+  a list now loops over the proxies that mark `{% include_block item %}`.
+
 ## [0.2.0]
 
 ### Changed

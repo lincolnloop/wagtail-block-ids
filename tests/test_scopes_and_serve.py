@@ -194,3 +194,17 @@ def test_block_ids_cover_every_stream_field_in_page_order(demo_page):
         *(str(tag.id) for tag in tags.value.bound_blocks),
         str(demo_page.sidebar[0].id),
     ]
+
+
+def test_template_loop_over_list_children_is_marked_and_python_iteration_is_not_proxied(demo_page):
+    tags = demo_page.body[2]
+    items = tags.value
+
+    with marking():
+        python_side = list(items)
+        html = str(tags.render())
+
+    assert python_side == [child.value for child in items.bound_blocks]
+    assert not any(type(item).__name__ == "_ListChildProxy" for item in python_side)
+    for child in items.bound_blocks:
+        assert f'data-block-id="{child.id}"' in html
