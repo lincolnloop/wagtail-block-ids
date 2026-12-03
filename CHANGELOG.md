@@ -3,7 +3,11 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.1]
+
+A bugfix release. Blocks that loop over a list in Python (usually in `get_context`) now
+behave the same in editor previews as on the live site. Upgrade if a block crashed or
+behaved differently only while wagtail-inspect or wagtail-live-comments marked the page.
 
 ### Fixed
 
