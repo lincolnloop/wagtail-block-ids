@@ -6,8 +6,10 @@ One set of patches, shared by every app that maps rendered HTML back to blocks:
   the first tag of each block's output (StreamChild is a BoundBlock, so top-level and
   nested stream children both get them). When a scope asked for wrapping, output with
   no root tag, or several roots, is wrapped in a ``display:contents`` div instead.
-- ``ListValue.__iter__``: while marking, yield proxies so ``{% include_block item %}``
-  over list children renders through ``BoundBlock`` and gets marked too.
+- ``ForNode.render``: while marking, a ``{% for %}`` over a ``ListValue`` loops over
+  proxies, so ``{% include_block item %}`` over list children renders through
+  ``BoundBlock`` and gets marked too. Python code iterating a ``ListValue`` (a block's
+  ``get_context``) still gets the real values, marked or not.
 - ``Page.serve`` / ``PreviewableMixin.serve_preview``: ask every registered marker
   whether this request should be marked; if any says yes, mark while serving and
   render lazy ``TemplateResponse``s before the scope ends.
@@ -24,6 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
+from django.template.defaulttags import ForNode
 from django.utils.html import conditional_escape, format_html, mark_safe
 from wagtail import VERSION as WAGTAIL_VERSION
 from wagtail.blocks import BoundBlock
@@ -61,7 +64,7 @@ class _Marker:
 
 _markers: list[_Marker] = []
 
-# ListChild -> its ListBlock, recorded while iterating a ListValue. A ListChild doesn't
+# ListChild -> its ListBlock, recorded when a template loops over a ListValue. A ListChild doesn't
 # know its list, and render_as_block calls render, so the child's own render is the one
 # marked: it needs the list here to be named as the walk names it.
 _list_parents: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
@@ -251,12 +254,29 @@ def _patched_render_as_block(self, context=None):
     return _mark(self, _originals["BoundBlock.render_as_block"](self, context=context))
 
 
-def _patched_list_iter(self):
-    if not is_marking():
-        return _originals["ListValue.__iter__"](self)
-    for child in self.bound_blocks:
-        _list_parents[child] = self.list_block
-    return iter(_ListChildProxy(child) for child in self.bound_blocks)
+class _ProxiedSequence:
+    """A ``{% for %}`` sequence expression that proxies ``ListValue`` results while marking."""
+
+    def __init__(self, expression) -> None:
+        self.expression = expression
+
+    def resolve(self, context, ignore_failures=False):
+        values = self.expression.resolve(context, ignore_failures=ignore_failures)
+        if not is_marking() or not isinstance(values, ListValue):
+            return values
+        for child in values.bound_blocks:
+            _list_parents[child] = values.list_block
+        return [_ListChildProxy(child) for child in values.bound_blocks]
+
+    def __getattr__(self, name):
+        return getattr(self.expression, name)
+
+
+def _patched_for_render(self, context):
+    # Wrapped on first render, not in __init__, so templates compiled before install() work.
+    if not isinstance(self.sequence, _ProxiedSequence):
+        self.sequence = _ProxiedSequence(self.sequence)
+    return _originals["ForNode.render"](self, context)
 
 
 def _marked_serve(page, request, serve):
@@ -305,6 +325,6 @@ def install() -> None:
         )
     _apply_patch(BoundBlock, "render", _patched_render, "BoundBlock.render")
     _apply_patch(BoundBlock, "render_as_block", _patched_render_as_block, "BoundBlock.render_as_block")
-    _apply_patch(ListValue, "__iter__", _patched_list_iter, "ListValue.__iter__")
+    _apply_patch(ForNode, "render", _patched_for_render, "ForNode.render")
     _apply_patch(Page, "serve", _patched_serve, "Page.serve")
     _apply_patch(PreviewableMixin, "serve_preview", _patched_serve_preview, "PreviewableMixin.serve_preview")

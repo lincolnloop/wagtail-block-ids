@@ -14,7 +14,7 @@ from .blocks import (
 )
 from .marks import install, is_marking, marking, register_page_marker
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "BlockInfo",

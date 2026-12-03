@@ -3,7 +3,19 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.1]
+
+A bugfix release. Blocks that loop over a list in Python (usually in `get_context`) now
+behave the same in editor previews as on the live site. Upgrade if a block crashed or
+behaved differently only while wagtail-inspect or wagtail-live-comments marked the page.
+
+### Fixed
+
+- Python code iterating a `ListValue` while marking, typically a block's `get_context`,
+  gets the real child values again, as it does outside a scope. Marking used to patch
+  `ListValue.__iter__`, so `list(value["items"])` yielded proxies: `setattr` raised
+  `AttributeError` and `item is None` was never true. Only a template `{% for %}` over
+  a list now loops over the proxies that mark `{% include_block item %}`.
 
 ## [0.2.0]
 

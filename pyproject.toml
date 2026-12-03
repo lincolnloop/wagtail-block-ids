@@ -1,6 +1,6 @@
 [project]
 name = "wagtail-block-ids"
-version = "0.2.0"
+version = "0.2.1"
 description = "Mark rendered StreamField blocks with data-block-id, for tools that map the page back to its blocks"
 readme = "README.md"
 license = { text = "BSD-3-Clause" }

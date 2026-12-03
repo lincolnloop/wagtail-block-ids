@@ -8,6 +8,7 @@ root is marked and nothing is wrapped (live comments' behaviour).
 import sys
 import threading
 
+from django.template.defaulttags import ForNode
 from wagtail import blocks
 from wagtail.blocks import BoundBlock
 from wagtail.blocks.list_block import ListValue
@@ -17,8 +18,9 @@ from wagtail_block_ids.blocks import BlockInfo
 from wagtail_block_ids.marks import (
     _ListChildProxy,
     _mark,
-    _patched_list_iter,
+    _patched_for_render,
     _patched_render,
+    _ProxiedSequence,
     _Scope,
     install,
     is_marking,
@@ -237,21 +239,33 @@ def test_mark_skips_outside_a_scope():
     assert _mark(_BoundBlockWithId(), "<p>hello</p>") == "<p>hello</p>"
 
 
-def test_list_child_proxy_len_and_bool():
-    class _Item(blocks.StructBlock):
-        title = blocks.CharBlock()
-
-        class Meta:
-            label = "Item"
-
-    list_block = blocks.ListBlock(_Item())
-    list_value = list_block.to_python([{"title": "a"}, {"title": "b"}])
-
+def _proxies(list_value):
+    """What a ``{% for %}`` over *list_value* loops over while marking."""
     token = _open()
     try:
-        proxies = list(_patched_list_iter(list_value))
+        return _ProxiedSequence(_Literal(list_value)).resolve(None)
     finally:
         _close(token)
+
+
+class _Literal:
+    def __init__(self, value):
+        self.value = value
+
+    def resolve(self, context, ignore_failures=False):
+        return self.value
+
+
+class _Item(blocks.StructBlock):
+    title = blocks.CharBlock()
+
+    class Meta:
+        label = "Item"
+
+
+def test_list_child_proxy_len_and_bool():
+    list_block = blocks.ListBlock(_Item())
+    proxies = _proxies(list_block.to_python([{"title": "a"}, {"title": "b"}]))
 
     assert len(proxies[0]) == 1
     assert bool(proxies[0]) is True
@@ -261,15 +275,8 @@ def test_list_child_proxy_len_and_bool():
 
 def test_list_child_proxy_bool_false_for_empty_string_char_child():
     list_block = blocks.ListBlock(blocks.CharBlock())
-    list_value = list_block.to_python([""])
 
-    token = _open()
-    try:
-        proxy = list(_patched_list_iter(list_value))[0]
-    finally:
-        _close(token)
-
-    assert bool(proxy) is False
+    assert bool(_proxies(list_block.to_python([""]))[0]) is False
 
 
 # ---------------------------------------------------------------------------
@@ -290,48 +297,27 @@ def test_install_is_idempotent():
 
 
 # ---------------------------------------------------------------------------
-# ListValue.__iter__ patch (preview-gated)
+# {% for %} proxying; Python iteration stays untouched
 # ---------------------------------------------------------------------------
 
 
-def test__patched_list_iter_yields_plain_values_when_preview_inactive():
-    """Outside preview, iteration matches stock Wagtail (plain child values)."""
-
-    class _Item(blocks.StructBlock):
-        title = blocks.CharBlock()
-
-        class Meta:
-            label = "Item"
-
+def test_template_loop_yields_plain_values_outside_a_scope():
     list_block = blocks.ListBlock(_Item())
-    list_value = list_block.to_python([{"title": "a"}, {"title": "b"}])
+    list_value = list_block.to_python([{"title": "a"}])
 
     assert not is_marking()
-    iterated = list(_patched_list_iter(list_value))
-    assert len(iterated) == 2
-    assert iterated[0] is list_value.bound_blocks[0].value
-    assert iterated[1] is list_value.bound_blocks[1].value
+    loop = _ProxiedSequence(_Literal(list_value)).resolve(None)
+    assert loop is list_value
 
 
-def test__patched_list_iter_preview_yields_proxies_with_bound_block_face():
-    """During preview, each item is a _ListChildProxy: .id and render_as_block
-    for inspect, while .value matches the underlying ListChild.value.
+def test_template_loop_yields_proxies_with_bound_block_face():
+    """While marking, each item is a _ListChildProxy: .id and render_as_block, while
+    .value matches the underlying ListChild.value.
     """
-
-    class _Item(blocks.StructBlock):
-        title = blocks.CharBlock()
-
-        class Meta:
-            label = "Item"
-
     list_block = blocks.ListBlock(_Item())
     list_value = list_block.to_python([{"title": "a"}, {"title": "b"}])
 
-    token = _open()
-    try:
-        iterated = list(_patched_list_iter(list_value))
-    finally:
-        _close(token)
+    iterated = _proxies(list_value)
 
     assert len(iterated) == 2
     for i, proxy in enumerate(iterated):
@@ -341,87 +327,36 @@ def test__patched_list_iter_preview_yields_proxies_with_bound_block_face():
         assert hasattr(proxy, "render_as_block")
 
 
-def test__patched_list_iter_preview_proxy_delegates_struct_fields():
+def test_template_loop_proxy_delegates_struct_fields():
     """Dot and key access resolve like the plain StructValue (mapping tried first)."""
-
-    class _Item(blocks.StructBlock):
-        title = blocks.CharBlock()
-
-        class Meta:
-            label = "Item"
-
     list_block = blocks.ListBlock(_Item())
-    list_value = list_block.to_python([{"title": "nested"}])
-
-    token = _open()
-    try:
-        proxy = list(_patched_list_iter(list_value))[0]
-    finally:
-        _close(token)
+    proxy = _proxies(list_block.to_python([{"title": "nested"}]))[0]
 
     assert proxy.title == "nested"
     assert proxy["title"] == "nested"
 
 
-def test__patched_list_iter_preview_proxy_iterates_stream_value():
+def test_template_loop_proxy_iterates_stream_value():
     """``for block in item`` in templates maps to iter(proxy.value) for StreamValue children."""
     stream_block = blocks.StreamBlock([("text", blocks.CharBlock())])
     list_block = blocks.ListBlock(stream_block)
     # One list item = one stream (list of block dicts)
-    list_value = list_block.to_python([[{"type": "text", "value": "hello"}]])
-
-    token = _open()
-    try:
-        proxy = list(_patched_list_iter(list_value))[0]
-    finally:
-        _close(token)
+    proxy = _proxies(list_block.to_python([[{"type": "text", "value": "hello"}]]))[0]
 
     inner = list(proxy)
     assert len(inner) == 1
     assert inner[0].value == "hello"
 
 
-def test__patched_list_iter_preview_proxy_str_uses_plain_value():
+def test_template_loop_proxy_str_uses_plain_value():
     """``{{ item }}`` should stringify the child value, not BoundBlock HTML."""
     list_block = blocks.ListBlock(blocks.CharBlock())
-    list_value = list_block.to_python(["plain"])
 
-    token = _open()
-    try:
-        proxy = list(_patched_list_iter(list_value))[0]
-    finally:
-        _close(token)
-
-    assert str(proxy) == "plain"
+    assert str(_proxies(list_block.to_python(["plain"]))[0]) == "plain"
 
 
-def test_list_value_iteration_uses_patched_iter_on_class_non_preview():
-    """``list(ListValue)`` with preview off yields plain values."""
-
-    class _Item(blocks.StructBlock):
-        title = blocks.CharBlock()
-
-        class Meta:
-            label = "Item"
-
-    list_block = blocks.ListBlock(_Item())
-    list_value = list_block.to_python([{"title": "x"}])
-
-    assert not is_marking()
-    iterated = list(list_value)
-    assert len(iterated) == 1
-    assert iterated[0] is list_value.bound_blocks[0].value
-
-
-def test_list_value_iteration_uses_patched_iter_on_class_preview():
-    """``list(ListValue)`` with preview on yields _ListChildProxy instances."""
-
-    class _Item(blocks.StructBlock):
-        title = blocks.CharBlock()
-
-        class Meta:
-            label = "Item"
-
+def test_python_iteration_yields_plain_values_while_marking():
+    """``list(ListValue)`` is the same marked or not: real values, never proxies."""
     list_block = blocks.ListBlock(_Item())
     list_value = list_block.to_python([{"title": "x"}])
 
@@ -432,11 +367,37 @@ def test_list_value_iteration_uses_patched_iter_on_class_preview():
         _close(token)
 
     assert len(iterated) == 1
-    assert isinstance(iterated[0], _ListChildProxy)
-    assert iterated[0].value is list_value.bound_blocks[0].value
+    assert iterated[0] is list_value.bound_blocks[0].value
 
 
-def test_list_value_iter_patch_applied_at_startup():
-    """install() replaces ListValue.__iter__ exactly once."""
-    assert "ListValue.__iter__" in patches_module._originals
-    assert ListValue.__dict__.get("__iter__") is _patched_list_iter
+def test_python_iteration_over_choosers_while_marking():
+    """The real-world crash: ``None`` checks and ``setattr`` on a ListBlock of choosers.
+
+    Chooser values are model instances or ``None``; plain objects stand in for them.
+    """
+
+    class _Org:
+        pass
+
+    org = _Org()
+    list_block = blocks.ListBlock(blocks.CharBlock(required=False))
+    list_value = list_block.to_python([])
+    list_value.extend([org, None])
+
+    token = _open()
+    try:
+        first, second = list(list_value)
+        first.logo = "logo.png"
+    finally:
+        _close(token)
+
+    assert first is org
+    assert org.logo == "logo.png"
+    assert second is None
+
+
+def test_for_node_patch_applied_at_startup():
+    """install() replaces ForNode.render exactly once, and leaves ListValue alone."""
+    assert "ForNode.render" in patches_module._originals
+    assert ForNode.render is _patched_for_render
+    assert "__iter__" not in ListValue.__dict__
